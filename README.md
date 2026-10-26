@@ -108,12 +108,20 @@ On Bazzite / most desktop distros these are already present.
 ## Install
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/32bitcolor/awcc-linux/main/packaging/get.sh | bash
+```
+
+That downloads the latest release and runs its installer, which asks for your
+password once (pkexec/sudo). Prefer to read it first? It's
+[`packaging/get.sh`](packaging/get.sh) — or install from a clone:
+
+```bash
 git clone https://github.com/32bitcolor/awcc-linux.git
 cd awcc-linux
 ./packaging/install.sh        # prompts once for your password (pkexec/sudo)
 ```
 
-This installs the app to `/opt/awcc`, enables and starts the `awccd` service,
+Either way, this installs the app to `/opt/awcc`, enables and starts the `awccd` service,
 and adds an **AWCC-Linux** entry to your app menu plus `awcc` / `awcc-cli` in
 `$PATH`. Everything lands in writable locations, so it works on immutable
 distros (Bazzite, Silverblue, Kinoite).
@@ -141,13 +149,13 @@ awcc-cli update            # check
 awcc-cli update install    # install the latest release
 ```
 
-If you installed from a git clone and prefer that route, `git pull &&
-./packaging/install.sh` still works.
+Re-running the one-line install command also updates to the latest release,
+and from a git clone `git pull && ./packaging/install.sh` still works.
 
 ### Uninstall
 
 ```bash
-./packaging/uninstall.sh
+sudo /opt/awcc/uninstall.sh       # or ./packaging/uninstall.sh from a clone
 ```
 
 ## CLI usage
@@ -195,7 +203,7 @@ python3 -m awccd.main &
 | `awcc_client.py` | shared socket client |
 | `awcc_gui/` | GTK4 GUI: `app.py`, `curve_editor.py`, `graph.py`, `tray.py` (system tray), `settings.py` (autostart/tray prefs), `backend.py` (socket bridge) |
 | `awcc`, `awcc-cli` | launchers |
-| `packaging/` | systemd unit, `.desktop`, install/uninstall |
+| `packaging/` | systemd unit, `.desktop`, install/uninstall, `get.sh` (one-line installer) |
 
 ## Safety notes
 

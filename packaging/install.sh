@@ -43,9 +43,14 @@ cp -a "$SRC/awcc_client.py" "$PREFIX/"
 cp -a "$SRC/awcc"        "$PREFIX/"
 cp -a "$SRC/awcc-cli"    "$PREFIX/"
 cp -a "$SRC/data"        "$PREFIX/"
+install -m 0755 "$SRC/packaging/uninstall.sh" "$PREFIX/uninstall.sh"
 chmod +x "$PREFIX/awcc" "$PREFIX/awcc-cli"
 # Drop any stale bytecode from the source tree.
 find "$PREFIX" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+# cp -a keeps the source's owner; the daemon runs this code as root, so it must
+# not stay writable by the user who cloned/downloaded it.
+chown -R root:root "$PREFIX"
+chmod -R go-w "$PREFIX"
 
 # 2. CLI/GUI launchers in PATH
 install -d "$BINDIR"
