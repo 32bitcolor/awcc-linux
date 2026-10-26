@@ -32,6 +32,9 @@ CMD_SET_MANUAL = "set_manual"
 CMD_SET_POLL = "set_poll"
 CMD_SET_POWER = "set_power"
 CMD_SET_AUTO = "set_auto"
+CMD_CHECK_UPDATE = "check_update"
+CMD_INSTALL_UPDATE = "install_update"
+CMD_SET_UPDATE = "set_update"
 CMD_PING = "ping"
 
 
@@ -89,12 +92,22 @@ class Client:
             raise DaemonUnavailable("daemon closed the connection")
         return json.loads(line)
 
-    def request(self, obj: dict) -> dict:
-        """One-shot: (re)connect if needed, send, read one reply."""
+    def request(self, obj: dict, timeout: float | None = None) -> dict:
+        """One-shot: (re)connect if needed, send, read one reply.
+
+        `timeout` overrides the socket timeout for this reply only (update
+        commands wait on GitHub, which can take far longer than a sysfs write).
+        """
         if self._sock is None:
             self.connect()
-        self._send(obj)
-        return self._recv()
+        if timeout is not None:
+            self._sock.settimeout(timeout)
+        try:
+            self._send(obj)
+            return self._recv()
+        finally:
+            if timeout is not None and self._sock is not None:
+                self._sock.settimeout(self.timeout)
 
     def subscribe(self):
         """Generator yielding state dicts pushed by the daemon. Blocks."""
@@ -131,6 +144,15 @@ class Client:
 
     def set_auto(self, updates: dict) -> dict:
         return self.request({"cmd": CMD_SET_AUTO, "auto": updates})
+
+    def check_update(self) -> dict:
+        return self.request({"cmd": CMD_CHECK_UPDATE}, timeout=60)
+
+    def install_update(self) -> dict:
+        return self.request({"cmd": CMD_INSTALL_UPDATE}, timeout=180)
+
+    def set_update(self, updates: dict) -> dict:
+        return self.request({"cmd": CMD_SET_UPDATE, "update": updates})
 
     def ping(self) -> bool:
         try:

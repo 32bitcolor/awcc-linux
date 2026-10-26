@@ -464,6 +464,10 @@ class Tray:
         items.append(mode_menu)
 
         items.append({"id": 6, "props": {"type": "separator"}, "children": []})
+        upd = st.get("update") or {}
+        if upd.get("available"):
+            items.append(std(8, f"Update Available ({upd.get('latest')})…"))
+            self._actions[8] = ("updates",)
         items.append(std(7, "Quit AWCC-Linux"))
         self._actions[7] = ("quit",)
         return items
@@ -570,6 +574,8 @@ class Tray:
         kind = action[0]
         if kind == "show":
             self.window.show_from_tray()
+        elif kind == "updates":
+            self.window.show_updates()
         elif kind == "quit":
             self.window.quit_app()
         elif kind == "profile":

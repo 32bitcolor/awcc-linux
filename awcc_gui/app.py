@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import sys
+import time
 
 # Work around a compositor damage-tracking artifact (observed on NVIDIA + KWin):
 # a stray 1px pixel appears next to group titles and only clears on window
@@ -23,7 +26,8 @@ from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from awcc_client import (  # noqa: E402
-    CMD_SET_CURVE, CMD_SET_MANUAL, CMD_SET_MODE, CMD_SET_PROFILE,
+    CMD_CHECK_UPDATE, CMD_INSTALL_UPDATE, CMD_SET_CURVE, CMD_SET_MANUAL,
+    CMD_SET_MODE, CMD_SET_PROFILE, CMD_SET_UPDATE,
 )
 from awcc_gui import __version__  # noqa: E402
 from awcc_gui.backend import Backend  # noqa: E402
@@ -47,6 +51,26 @@ PROFILE_INFO = {
     "performance": ("Performance", "Max performance / G-Mode fans"),
     "custom": ("Custom", "Driven by AWCC-Linux fan curves"),
 }
+
+def _parse_version(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return None
+
+
+def _plain_notes(md: str) -> str:
+    """Release notes are Markdown; flatten headings/bullets for a dialog."""
+    out = []
+    for line in md.replace("\r", "").splitlines():
+        s = line.strip()
+        if s.startswith("#"):
+            s = s.lstrip("#").strip()
+        elif s[:2] in ("- ", "* "):
+            s = "• " + s[2:]
+        out.append(s.replace("**", "").replace("`", ""))
+    return "\n".join(out).strip()
+
 
 ACCENT_CPU = (0.20, 0.55, 0.95)
 ACCENT_GPU = (0.35, 0.78, 0.45)
@@ -105,6 +129,11 @@ class MainWindow(Adw.ApplicationWindow):
         self._profile_buttons: dict[str, Gtk.ToggleButton] = {}
         self._mode_buttons: dict[str, Gtk.ToggleButton] = {}
         self._suppress = False  # guard against feedback when setting toggles
+        self._connected = False
+        self._conn_message = ""
+        self._installing = False  # GUI-side: we asked the daemon to install
+        self._install_seen = False       # ...and the daemon confirmed it
+        self._install_dropped = False    # ...and then went away to restart
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -124,6 +153,8 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar.add_top_bar(header)
 
         self._banner = Adw.Banner(revealed=False)
+        self._banner.connect("button-clicked", self._on_banner_button)
+        self._banner_action = None
         toolbar.add_top_bar(self._banner)
 
         self._stack = Adw.ViewStack()
@@ -146,10 +177,13 @@ class MainWindow(Adw.ApplicationWindow):
         switcher_bar.set_reveal(True)
         toolbar.add_bottom_bar(switcher_bar)
 
-        self.set_content(toolbar)
+        self._toasts = Adw.ToastOverlay()
+        self._toasts.set_child(toolbar)
+        self.set_content(self._toasts)
 
         self._last_prof = None
         self._last_mode = None
+        self._last_avail = None
         self._quitting = False
 
         self.backend = Backend(self._on_state, self._on_status)
@@ -472,6 +506,23 @@ class MainWindow(Adw.ApplicationWindow):
         self._auto_group = ga
         page.add(ga)
 
+        gu = Adw.PreferencesGroup(title="Updates")
+        self._update_row = Adw.ActionRow(title=f"AWCC-Linux {__version__}")
+        self._update_spinner = Adw.Spinner(visible=False)
+        self._update_row.add_suffix(self._update_spinner)
+        self._update_btn = Gtk.Button(label="Check for Updates",
+                                      valign=Gtk.Align.CENTER)
+        self._update_btn.connect("clicked", self._on_update_clicked)
+        self._update_row.add_suffix(self._update_btn)
+        gu.add(self._update_row)
+        self._autocheck_row = Adw.SwitchRow(
+            title="Check for updates automatically",
+            subtitle="Checks GitHub once a day. Updates are only installed "
+                     "when you choose to.")
+        self._autocheck_row.connect("notify::active", self._on_autocheck)
+        gu.add(self._autocheck_row)
+        page.add(gu)
+
         info = Adw.PreferencesGroup(
             description="Closing the window keeps AWCC-Linux running in the "
                         "system tray. Use the tray menu or Quit to exit fully.")
@@ -543,14 +594,43 @@ class MainWindow(Adw.ApplicationWindow):
     # -- state update (daemon -> UI) ---------------------------------------
 
     def _on_status(self, connected, message):
-        if connected:
-            self._banner.set_revealed(False)
-        else:
-            self._banner.set_title(
-                f"Not connected to awccd — {message}. "
-                "Start it with: systemctl start awccd")
-            self._banner.set_revealed(True)
+        self._connected, self._conn_message = connected, message
+        self._refresh_banner()
+        if not connected:
+            self._update_btn.set_sensitive(False)
+            if self._installing:
+                self._install_dropped = True
         return False
+
+    def _refresh_banner(self):
+        """One banner, highest-priority message wins."""
+        upd = self.state.get("update") or {}
+        daemon_ver = _parse_version(self.state.get("version"))
+        title, button, action = None, None, None
+        if self._installing:
+            title = "Installing update — the service will restart shortly…"
+        elif not self._connected:
+            title = (f"Not connected to awccd — {self._conn_message}. "
+                     "Start it with: systemctl start awccd")
+        elif daemon_ver and daemon_ver > (_parse_version(__version__) or ()):
+            title = (f"AWCC-Linux was updated to {self.state['version']}. "
+                     "Restart the app to finish.")
+            button, action = "Restart", self.restart_app
+        elif upd.get("available"):
+            title = f"AWCC-Linux {upd.get('latest')} is available"
+            if upd.get("can_install"):
+                button, action = "Update", self._confirm_install
+            else:
+                button, action = "Details", self.show_updates
+        self._banner_action = action
+        self._banner.set_button_label(button)
+        if title:
+            self._banner.set_title(title)
+        self._banner.set_revealed(title is not None)
+
+    def _on_banner_button(self, _banner):
+        if self._banner_action:
+            self._banner_action()
 
     def _on_state(self, state):
         self.state = state
@@ -562,6 +642,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._sync_curves(state)
         self._sync_power(state)
         self._sync_automation(state)
+        self._sync_update(state)
         self._sync_tray(state)
         return False
 
@@ -757,15 +838,136 @@ class MainWindow(Adw.ApplicationWindow):
             self._auto_profiles.index(bap) if bap in self._auto_profiles else 0)
         self._suppress = False
 
+    def _sync_update(self, state):
+        upd = state.get("update") or {}
+        if self._installing:
+            if upd.get("installing"):
+                self._install_seen = True
+            elif self._install_dropped or self._install_seen:
+                # Back on the restarted daemon, or the daemon gave up on it.
+                self._installing = False
+        busy = upd.get("checking") or upd.get("installing") or self._installing
+        self._update_spinner.set_visible(bool(busy))
+
+        if upd.get("installing") or self._installing:
+            sub = "Installing update…"
+        elif upd.get("checking"):
+            sub = "Checking for updates…"
+        elif upd.get("error"):
+            sub = upd["error"]
+        elif upd.get("available"):
+            sub = f"Version {upd.get('latest')} is available"
+            if not upd.get("can_install"):
+                sub += f" — can't install: {upd.get('install_blocker')}"
+        elif upd.get("last_checked"):
+            sub = ("Up to date · last checked "
+                   + time.strftime("%H:%M", time.localtime(upd["last_checked"])))
+        else:
+            sub = "Not checked yet"
+        self._update_row.set_subtitle(sub)
+
+        if upd.get("available"):
+            self._update_btn.set_label("Update")
+            self._update_btn.add_css_class("suggested-action")
+            self._update_btn.set_sensitive(bool(upd.get("can_install")) and not busy)
+        else:
+            self._update_btn.set_label("Check for Updates")
+            self._update_btn.remove_css_class("suggested-action")
+            self._update_btn.set_sensitive(not busy)
+
+        self._suppress = True
+        self._autocheck_row.set_active(bool(upd.get("auto_check")))
+        self._suppress = False
+        self._refresh_banner()
+
+    # -- updates (user -> daemon) ------------------------------------------
+
+    def _on_autocheck(self, row, _p):
+        if self._suppress:
+            return
+        self.backend.send({"cmd": CMD_SET_UPDATE,
+                           "update": {"auto_check": row.get_active()}})
+
+    def _on_update_clicked(self, _btn):
+        if (self.state.get("update") or {}).get("available"):
+            self._confirm_install()
+            return
+        self._update_btn.set_sensitive(False)
+        self._update_spinner.set_visible(True)
+        self._update_row.set_subtitle("Checking for updates…")
+        self.backend.request({"cmd": CMD_CHECK_UPDATE}, self._on_check_reply,
+                             timeout=60)
+
+    def _on_check_reply(self, resp):
+        if not resp.get("ok"):
+            self._toast(resp.get("error", "Update check failed"))
+            return False
+        self._on_state(resp)
+        upd = resp.get("update") or {}
+        if not upd.get("error") and not upd.get("available"):
+            self._toast(f"AWCC-Linux {upd.get('current')} is up to date")
+        return False
+
+    def _confirm_install(self):
+        upd = self.state.get("update") or {}
+        notes = _plain_notes(upd.get("notes") or "") or "No release notes."
+        if len(notes) > 1200:
+            notes = notes[:1200].rstrip() + "…"
+        dlg = Adw.AlertDialog(
+            heading=f"Update to AWCC-Linux {upd.get('latest')}?",
+            body=f"Installed: {upd.get('current')}\n\n{notes}")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("install", "Install")
+        dlg.set_response_appearance("install", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("install")
+        dlg.set_close_response("cancel")
+        dlg.connect("response", self._on_install_response)
+        dlg.present(self)
+
+    def _on_install_response(self, _dlg, response):
+        if response != "install":
+            return
+        self._installing = True
+        self._install_seen = self._install_dropped = False
+        self._sync_update(self.state)
+        self.backend.request({"cmd": CMD_INSTALL_UPDATE}, self._on_install_reply,
+                             timeout=180)
+
+    def _on_install_reply(self, resp):
+        if not resp.get("ok"):
+            self._installing = False
+            self._toast(resp.get("error", "Update failed"))
+            self._sync_update(self.state)
+        # On success the daemon restarts; the reconnect clears _installing.
+        return False
+
+    def _toast(self, text):
+        self._toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text),
+                                         timeout=6))
+
+    def restart_app(self):
+        """Relaunch the GUI on the freshly installed code. The new process
+        waits a moment so this one has released the single-instance name."""
+        exe = shutil.which("awcc") or os.path.abspath(sys.argv[0])
+        subprocess.Popen(["/bin/sh", "-c", 'sleep 1; exec "$0"', exe],
+                         start_new_session=True)
+        self.quit_app()
+
     def _sync_tray(self, state):
         self.tray.update()
         prof = state.get("profile")
         mode = (state.get("config") or {}).get("mode")
-        if prof != self._last_prof or mode != self._last_mode:
+        avail = (state.get("update") or {}).get("available")
+        if (prof, mode, avail) != (self._last_prof, self._last_mode, self._last_avail):
             self._last_prof, self._last_mode = prof, mode
+            self._last_avail = avail
             self.tray.notify_layout_changed()
 
     # -- tray-driven actions ----------------------------------------------
+
+    def show_updates(self):
+        self._stack.set_visible_child_name("settings")
+        return self.show_from_tray()
 
     def show_from_tray(self):
         self.set_visible(True)

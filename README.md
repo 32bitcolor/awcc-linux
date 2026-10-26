@@ -46,6 +46,10 @@ fan boost, and fully custom **fan curves** — driven by the mainline
   it shows even on hosts that ignore the Ayatana label extension.
 - **Start on login** — one toggle in Settings to autostart AWCC-Linux minimized
   to the tray (writes a standard `~/.config/autostart` entry).
+- **One-click updates** — Settings → Updates checks GitHub for a newer
+  release and installs it when you press **Update**. Optionally check once a
+  day in the background (off by default); updates are never installed without
+  you asking.
 - **Terminal client** — `awcc-cli` for scripting and headless use.
 - **Safe by design** — fan control uses the driver's *additive* `fanN_boost`
   mechanism. Boost only ever *adds* cooling on top of the embedded controller's
@@ -121,6 +125,25 @@ awcc            # GUI
 awcc-cli status # terminal
 ```
 
+### Updating
+
+Open **Settings → Updates** and press **Check for Updates**. If a newer
+release exists, press **Update**, then **Restart** when the banner asks, and
+you're on the new version. There's no password prompt: the daemon downloads the
+release from GitHub and runs that version's `packaging/install.sh` for you.
+Your settings in `/var/lib/awcc` are kept.
+
+Turn on **Check for updates automatically** to get a banner (and a tray menu
+item) when a new version comes out. From a terminal:
+
+```bash
+awcc-cli update            # check
+awcc-cli update install    # install the latest release
+```
+
+If you installed from a git clone and prefer that route, `git pull &&
+./packaging/install.sh` still works.
+
 ### Uninstall
 
 ```bash
@@ -144,6 +167,9 @@ awcc-cli cpu-gov performance              # CPU governor
 awcc-cli cpu-pl pl1 65                    # CPU package power limit PL1 (watts)
 awcc-cli auto on ac=performance battery=quiet   # auto-switch profile by AC state
 awcc-cli auto off
+awcc-cli update                           # check for a newer release
+awcc-cli update install                   # install it
+awcc-cli update auto on                   # opt in to daily background checks
 ```
 
 ## Development
@@ -165,7 +191,7 @@ python3 -m awccd.main &
 
 | Path | Purpose |
 |------|---------|
-| `awccd/` | root daemon: `hardware.py` (sysfs/nvidia), `config.py` (curves), `engine.py` (control loop), `server.py` (socket), `main.py` |
+| `awccd/` | root daemon: `hardware.py` (sysfs/nvidia), `config.py` (curves), `engine.py` (control loop), `server.py` (socket), `updater.py` (GitHub release check + install), `main.py` |
 | `awcc_client.py` | shared socket client |
 | `awcc_gui/` | GTK4 GUI: `app.py`, `curve_editor.py`, `graph.py`, `tray.py` (system tray), `settings.py` (autostart/tray prefs), `backend.py` (socket bridge) |
 | `awcc`, `awcc-cli` | launchers |
@@ -184,7 +210,19 @@ python3 -m awccd.main &
 - The daemon writes defensively — a single failed sysfs write is logged and
   skipped, never crashing the control loop.
 - Nothing is exposed over the network; the only interface is a local,
-  `wheel`-group Unix socket.
+  `wheel`-group Unix socket. The only outbound connections are update checks
+  and downloads, over HTTPS to this repo on GitHub, and only when you press
+  the button or turn on automatic checks.
+
+## Releasing
+
+The in-app updater installs the latest **GitHub Release**. To ship one:
+
+1. Bump `__version__` in both `awccd/__init__.py` and `awcc_gui/__init__.py`.
+2. Commit, then tag and publish the release with a matching `vX.Y.Z` tag:
+   `gh release create vX.Y.Z --generate-notes`
+
+The updater refuses a release whose code doesn't carry the version in its tag.
 
 ## Disclaimer
 

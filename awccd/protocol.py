@@ -59,6 +59,9 @@ CMD_SET_MANUAL = "set_manual"      # {group, boost_pct}
 CMD_SET_POLL = "set_poll"          # {interval}
 CMD_SET_POWER = "set_power"        # {field, value}  (value None = unmanaged)
 CMD_SET_AUTO = "set_auto"          # {auto: {partial rules}}
+CMD_CHECK_UPDATE = "check_update"  # -> state (blocks while GitHub is queried)
+CMD_INSTALL_UPDATE = "install_update"  # stage latest release + run its installer
+CMD_SET_UPDATE = "set_update"      # {update: {auto_check}}
 CMD_PING = "ping"
 
 # Power override fields (None => let firmware/profile manage it).
@@ -100,5 +103,9 @@ DEFAULT_CONFIG = {
         "ac_mode": None,
         "battery_profile": None,
         "battery_mode": None,
+    },
+    # Updates: opt-in periodic check of GitHub Releases (never auto-installs).
+    "update": {
+        "auto_check": False,
     },
 }

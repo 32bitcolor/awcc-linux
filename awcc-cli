@@ -17,6 +17,10 @@ Talks to the awccd daemon over its Unix socket. Examples:
     awcc-cli cpu-pl pl1 65          # set CPU package power limit PL1 (watts)
     awcc-cli auto on ac=performance battery=quiet   # auto profile by AC state
     awcc-cli auto off
+
+    awcc-cli update                 # check GitHub for a newer release
+    awcc-cli update install         # download and install it
+    awcc-cli update auto on|off     # opt in/out of daily background checks
 """
 
 from __future__ import annotations
@@ -223,6 +227,49 @@ def cmd_auto(c, args):
     return 0 if r.get("ok") else 1
 
 
+def cmd_update(c, args):
+    if args[:1] == ["auto"]:
+        if args[1:] not in (["on"], ["off"]):
+            print("usage: awcc-cli update auto <on|off>")
+            return 2
+        r = c.set_update({"auto_check": args[1] == "on"})
+        print(f"automatic update checks: {args[1]}" if r.get("ok")
+              else f"error: {r.get('error')}")
+        return 0 if r.get("ok") else 1
+    if args and args[0] != "install":
+        print("usage: awcc-cli update [install | auto <on|off>]")
+        return 2
+    r = c.check_update()
+    if not r.get("ok"):
+        print(f"{RED}error:{RST} {r.get('error')}")
+        return 1
+    u = r.get("update") or {}
+    if u.get("error"):
+        print(f"{RED}{u['error']}{RST}")
+        return 1
+    if not u.get("available"):
+        print(f"{GRN}AWCC-Linux {u.get('current')} is up to date.{RST}")
+        return 0
+    print(f"{BOLD}AWCC-Linux {u['latest']} is available{RST} "
+          f"(installed: {u.get('current')})")
+    if u.get("notes"):
+        print(f"\n{u['notes']}\n")
+    if not args:
+        print(f"{DIM}Install it with:  awcc-cli update install{RST}")
+        return 0
+    if not u.get("can_install"):
+        print(f"{RED}can't install from here:{RST} {u.get('install_blocker')}")
+        return 1
+    print("Downloading and installing…")
+    r = c.install_update()
+    if not r.get("ok"):
+        print(f"{RED}error:{RST} {r.get('error')}")
+        return 1
+    print(f"{GRN}Installer started.{RST} The service will restart on "
+          f"{u['latest']} in a few seconds; reopen the GUI afterwards.")
+    return 0
+
+
 COMMANDS = {
     "status": cmd_status,
     "watch": cmd_watch,
@@ -235,6 +282,7 @@ COMMANDS = {
     "cpu-gov": cmd_cpu_gov,
     "cpu-pl": cmd_cpu_pl,
     "auto": cmd_auto,
+    "update": cmd_update,
 }
 
 

@@ -32,8 +32,11 @@ fi
 
 echo "==> Installing AWCC-Linux from: $SRC"
 
-# 1. App files -> /opt/awcc
+# 1. App files -> /opt/awcc. Clear the old code first so modules removed in a
+#    newer version don't linger (this script is also the in-app updater's
+#    installer). Config lives in /var/lib/awcc and is untouched.
 install -d "$PREFIX"
+rm -rf "$PREFIX/awccd" "$PREFIX/awcc_gui" "$PREFIX/data"
 cp -a "$SRC/awccd"       "$PREFIX/"
 cp -a "$SRC/awcc_gui"    "$PREFIX/"
 cp -a "$SRC/awcc_client.py" "$PREFIX/"

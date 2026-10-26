@@ -16,15 +16,18 @@ from __future__ import annotations
 import threading
 import time
 
+from . import __version__
 from . import config as cfgmod
 from . import protocol
 from .hardware import Hardware
+from .updater import Updater
 
 
 class ControlEngine:
     def __init__(self) -> None:
         self.hw = Hardware()
         self.cfg = cfgmod.Config()
+        self.updater = Updater(self.cfg)
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._state: dict = {}
@@ -84,6 +87,7 @@ class ControlEngine:
         state = self._build_state(snap)
         with self._state_lock:
             self._state = state
+        self.updater.maybe_auto_check()
 
     # -- control policy ----------------------------------------------------
 
@@ -222,6 +226,8 @@ class ControlEngine:
 
     def _build_state(self, snap: dict) -> dict:
         state = dict(snap)
+        state["version"] = __version__
+        state["update"] = self.updater.status()
         state["mode"] = self.cfg.mode
         state["config"] = {
             "mode": self.cfg.mode,
@@ -232,6 +238,7 @@ class ControlEngine:
             "curves": {g: self.cfg.curve(g) for g in protocol.GROUPS},
             "power": dict(self.cfg.power),
             "auto": dict(self.cfg.auto),
+            "update": dict(self.cfg.update),
         }
         state["target_boost"] = {g: round(self._last_boost.get(g, 0.0))
                                  for g in protocol.GROUPS}
@@ -250,6 +257,23 @@ class ControlEngine:
     # -- command handling (called from socket handler threads) -------------
 
     def handle(self, req: dict) -> dict:
+        cmd = req.get("cmd")
+        try:
+            # Update commands do network I/O; keep them off the hardware lock
+            # so the control loop never stalls behind a slow download.
+            if cmd == protocol.CMD_CHECK_UPDATE:
+                self.updater.check()
+            elif cmd == protocol.CMD_INSTALL_UPDATE:
+                self.updater.install()
+            elif cmd == protocol.CMD_SET_UPDATE:
+                self.cfg.set_update(req.get("update") or {})
+            else:
+                return self._handle_locked(req)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return self._fresh_state()
+
+    def _handle_locked(self, req: dict) -> dict:
         cmd = req.get("cmd")
         try:
             with self._lock:
@@ -288,6 +312,9 @@ class ControlEngine:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+        return self._fresh_state()
+
+    def _fresh_state(self) -> dict:
         # Build a fresh state so the reply reflects the change immediately
         # (the cached state is from the previous tick), and refresh the cache.
         self._wake.set()

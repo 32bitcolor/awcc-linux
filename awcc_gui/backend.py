@@ -57,6 +57,19 @@ class Backend:
                 break
             time.sleep(2.0)  # backoff before reconnecting
 
+    def request(self, obj: dict, on_reply, timeout: float = 5.0) -> None:
+        """Command on a worker thread; on_reply(dict) runs on the main loop.
+        Connection failures arrive as {"ok": False, "error": ...}."""
+        def worker():
+            try:
+                c = Client(timeout=timeout)
+                resp = c.request(obj)
+                c.close()
+            except Exception as exc:  # noqa: BLE001
+                resp = {"ok": False, "error": str(exc)}
+            GLib.idle_add(on_reply, resp)
+        threading.Thread(target=worker, daemon=True).start()
+
     def send(self, obj: dict) -> None:
         """Fire-and-forget command on a worker thread."""
         def worker():

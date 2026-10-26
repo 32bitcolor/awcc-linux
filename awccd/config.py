@@ -67,7 +67,7 @@ class Config:
                 (loaded.get("curves") or {}).get(protocol.GROUP_GPU)),
         }
         # Deep-merge power/auto so new keys survive and old configs upgrade.
-        for section in ("power", "auto"):
+        for section in ("power", "auto", "update"):
             base = copy.deepcopy(protocol.DEFAULT_CONFIG[section])
             base.update(loaded.get(section) or {})
             merged[section] = base
@@ -150,6 +150,10 @@ class Config:
     def auto(self) -> dict:
         return self.data["auto"]
 
+    @property
+    def update(self) -> dict:
+        return self.data["update"]
+
     def set_power(self, field: str, value):
         if field not in protocol.POWER_FIELDS:
             return None
@@ -176,3 +180,9 @@ class Config:
                 auto[k] = None if v in (None, "", "none") else str(v)
         self.save()
         return auto
+
+    def set_update(self, updates: dict) -> dict:
+        if "auto_check" in updates:
+            self.data["update"]["auto_check"] = bool(updates["auto_check"])
+            self.save()
+        return self.data["update"]
