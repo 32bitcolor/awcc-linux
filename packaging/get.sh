@@ -14,6 +14,12 @@
 set -euo pipefail
 
 REPO="32bitcolor/awcc-linux"
+MIN_VERSION="0.2.1"
+
+# version_lt A B: true if version A sorts strictly before B.
+version_lt() {
+    [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" == "$1" ]]
+}
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -38,18 +44,32 @@ main() {
     if [[ -n "${AWCC_VERSION:-}" ]]; then
         version="${AWCC_VERSION#v}"
     else
-        # /releases/latest redirects to /releases/tag/vX.Y.Z — no API rate limit.
-        local url
-        url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
-              "https://github.com/$REPO/releases/latest") || die "couldn't reach GitHub."
-        version="${url##*/tag/v}"
+        # The API is authoritative. The /releases/latest web redirect is only a
+        # fallback (API rate limit): right after a release it can serve a cached,
+        # older tag for a while.
+        version=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+                  | sed -n 's/^ *"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n1) || true
+        if [[ -z "$version" ]]; then
+            local url
+            url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+                  "https://github.com/$REPO/releases/latest") || die "couldn't reach GitHub."
+            version="${url##*/tag/v}"
+        fi
     fi
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "'$version' isn't a valid release version."
+    # Older installers left /opt/awcc owned by the downloading user.
+    version_lt "$version" "$MIN_VERSION" \
+        && die "$version is too old for this installer (minimum $MIN_VERSION)."
     tag="v$version"
 
     if [[ -f /opt/awcc/awccd/__init__.py ]]; then
         local installed
         installed=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' /opt/awcc/awccd/__init__.py)
+        if [[ -z "${AWCC_VERSION:-}" ]] && version_lt "$version" "$installed"; then
+            say "AWCC-Linux $installed is already newer than the latest release ($version); nothing to do."
+            say "To downgrade on purpose, pin it: AWCC_VERSION=$version"
+            return 0
+        fi
         say "AWCC-Linux $installed is installed; installing $version."
     else
         say "Installing AWCC-Linux $version."
