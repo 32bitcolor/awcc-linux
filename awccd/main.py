@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import signal
 import sys
+import threading
 
 # Allow running both as `python -m awccd.main` and `python awccd/main.py`.
 if __package__ in (None, ""):
@@ -38,7 +39,10 @@ def main() -> int:
         print(f"[awccd] signal {signum}, shutting down", flush=True)
         engine.stop()
         srv.stop_event.set()
-        srv.shutdown()
+        # The handler runs on the main thread, which is inside serve_forever();
+        # calling srv.shutdown() here would wait on itself forever. Hand it off.
+        threading.Thread(target=srv.shutdown, name="awccd-shutdown",
+                         daemon=True).start()
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
